@@ -297,4 +297,3 @@ Errors are returned as JSON:
   "message": "..."
 }
 ```
-# mcp-lab-v2
