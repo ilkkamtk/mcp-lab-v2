@@ -1,3 +1,4 @@
+import { icsToJson } from '@/utils/ics-to-json';
 import { generateICal, ICalInput } from '@/utils/ical-lib';
 import { DAVClient, DAVObject } from 'tsdav';
 
@@ -50,7 +51,7 @@ const createEvent = async (eventData: Omit<ICalInput, 'uid' | 'domain'>) => {
 
   const iCalString = generateICal(eventData);
 
-  console.log('icalstring', iCalString);
+  console.log('icalstring', icsToJson(iCalString));
 
   const response = await client.createCalendarObject({
     calendar,
@@ -76,23 +77,14 @@ const getEventByUrl = async (eventUrl: string) => {
 };
 
 const listEvents = async () => {
-  try {
-    const { client, calendar } = await getPrimaryCalendar();
-    const events = await client.fetchCalendarObjects({ calendar });
-    return events || [];
-  } catch {
-    // Return empty array if no calendars found
-    return [];
-  }
+  const { client, calendar } = await getPrimaryCalendar();
+  const events = await client.fetchCalendarObjects({ calendar });
+  return events || [];
 };
 
 const deleteEvent = async (calObj: DAVObject) => {
-  try {
-    const client = await getAuthenticatedClient();
-    await client.deleteCalendarObject({ calendarObject: calObj });
-  } catch (error) {
-    throw new Error('Failed to delete event: ' + (error as Error).message);
-  }
+  const client = await getAuthenticatedClient();
+  await client.deleteCalendarObject({ calendarObject: calObj });
 };
 
 export {
