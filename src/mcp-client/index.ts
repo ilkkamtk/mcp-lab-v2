@@ -1,10 +1,30 @@
 import fetchData from '@/utils/fetchData';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import {
-  ChatCompletion,
-  ChatCompletionMessageParam,
-} from 'openai/resources/index';
+
+type JsonObject = Record<string, unknown>;
+
+type ToolCall = {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+};
+
+type ChatCompletionMessageParam = {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content?: string | null;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
+};
+
+type ChatCompletion = {
+  choices: Array<{
+    message: ChatCompletionMessageParam;
+  }>;
+};
 
 type ToolCallResult = {
   answer: string;
@@ -154,57 +174,72 @@ export const runPromptWithMcpServer = async (
       toolCallsCount += message.tool_calls.length;
 
       const toolResults = await Promise.all(
-        message.tool_calls.map(async (call) => {
-          if (call.type !== 'function') return null;
+        message.tool_calls.map(
+          async (call): Promise<ChatCompletionMessageParam | null> => {
+            if (call.type !== 'function') return null;
 
-          let args: Record<string, unknown>;
-          try {
-            args = JSON.parse(String(call.function.arguments));
-          } catch (error) {
-            return {
-              role: 'tool',
-              tool_call_id: call.id,
-              content: `Error: Invalid JSON arguments for tool ${call.function.name}: ${error instanceof Error ? error.message : String(error)}`,
-            } as ChatCompletionMessageParam;
-          }
-
-          try {
-            const result = await mcpClient.callTool({
-              name: call.function.name,
-              arguments: args,
-            });
-
-            const content = Array.isArray(result.content) ? result.content : [];
-
-            const textParts = content
-              .filter(
-                (item): item is { type: 'text'; text: string } =>
-                  item.type === 'text',
-              )
-              .map((item) => item.text);
-
-            if (result.structuredContent) {
-              textParts.push(JSON.stringify(result.structuredContent));
+            let args: JsonObject;
+            try {
+              const parsed = JSON.parse(
+                String(call.function.arguments),
+              ) as unknown;
+              args =
+                parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+                  ? (parsed as JsonObject)
+                  : {};
+            } catch (error) {
+              return {
+                role: 'tool',
+                tool_call_id: call.id,
+                content: `Error: Invalid JSON arguments for tool ${call.function.name}: ${error instanceof Error ? error.message : String(error)}`,
+              };
             }
 
-            const finalContent = textParts.join('\n') || JSON.stringify(result);
+            try {
+              const result = await mcpClient.callTool({
+                name: call.function.name,
+                arguments: args,
+              });
 
-            return {
-              role: 'tool',
-              tool_call_id: call.id,
-              content: finalContent,
-            } as ChatCompletionMessageParam;
-          } catch (error) {
-            return {
-              role: 'tool',
-              tool_call_id: call.id,
-              content: `Error executing tool ${call.function.name}: ${error instanceof Error ? error.message : String(error)}`,
-            } as ChatCompletionMessageParam;
-          }
-        }),
+              const content = Array.isArray(result.content)
+                ? result.content
+                : [];
+
+              const textParts = content
+                .filter(
+                  (item): item is { type: 'text'; text: string } =>
+                    item.type === 'text',
+                )
+                .map((item) => item.text);
+
+              if (result.structuredContent) {
+                textParts.push(JSON.stringify(result.structuredContent));
+              }
+
+              const finalContent =
+                textParts.join('\n') || JSON.stringify(result);
+
+              return {
+                role: 'tool',
+                tool_call_id: call.id,
+                content: finalContent,
+              };
+            } catch (error) {
+              return {
+                role: 'tool',
+                tool_call_id: call.id,
+                content: `Error executing tool ${call.function.name}: ${error instanceof Error ? error.message : String(error)}`,
+              };
+            }
+          },
+        ),
       );
 
-      messages.push(...toolResults.filter((result) => result !== null));
+      messages.push(
+        ...toolResults.filter(
+          (result): result is ChatCompletionMessageParam => result !== null,
+        ),
+      );
     }
     throw new Error(
       `Max tool rounds reached (${MAX_ROUNDS}). The model kept requesting tools.`,
