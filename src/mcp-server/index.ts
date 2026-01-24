@@ -1,7 +1,15 @@
-import { createEvent, getEventByUrl } from '@/calDav/calendarClient';
+import {
+  createEvent,
+  getEventByUrl,
+  listEvents,
+} from '@/calDav/calendarClient';
 import { icsToJson } from '@/utils/ics-to-json';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { DAVObject } from 'tsdav';
 import { z } from 'zod';
+
+// note to sourcery: date coming from LLM is in ISO 8601 format in UTC timezone,
+// it is saved to calendar as local time in Europe/Helsinki timezone on purpose.
 
 // tool schemas
 const createEventInputSchema = z.object({
@@ -51,11 +59,14 @@ mcpServer.registerTool(
       });
       const newEvent = await getEventByUrl(eventUrl);
       const newEventObject = icsToJson(newEvent.data);
+      const eventSummaryStart = newEventObject[0]?.startDate ?? start;
+      const eventSummaryEnd =
+        newEventObject[0]?.endDate ?? end ?? eventEnd.toISOString();
 
       console.log([
         {
           type: 'text',
-          text: `Event created successfully for "${title}" from ${newEventObject[0].startDate} to ${newEventObject[0].endDate}.`,
+          text: `Event created successfully for "${title}" from ${eventSummaryStart} to ${eventSummaryEnd}.`,
         },
       ]);
 
@@ -63,7 +74,7 @@ mcpServer.registerTool(
         content: [
           {
             type: 'text',
-            text: `Event created successfully for "${title}" from ${newEventObject[0].startDate} to ${newEventObject[0].endDate}.`,
+            text: `Event created successfully for "${title}" from ${eventSummaryStart} to ${eventSummaryEnd}.`,
           },
         ],
       };
@@ -81,4 +92,44 @@ mcpServer.registerTool(
   },
 );
 
+mcpServer.registerTool(
+  'listEvents',
+  {
+    title: 'List Calendar Events',
+    description:
+      'Lists all events from CalDav calendar. Returns parsed event data including title, start/end times, location, and description as JSON. Example: [{"summary":"Meeting","startDate":"2024-10-01T10:00:00Z","endDate":"2024-10-01T11:00:00Z","location":"Office","description":"Discuss project status."}]',
+    inputSchema: z.object({}),
+  },
+
+  async () => {
+    try {
+      // Call the calendar client to list events
+      const rawEvents = await listEvents();
+      const parsedEvents = rawEvents.map((event: DAVObject) =>
+        icsToJson(event.data),
+      );
+
+      console.log('Events retrieved successfully:', parsedEvents);
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Events retrieved successfully: ${JSON.stringify(parsedEvents)}`,
+          },
+        ],
+      };
+    } catch (error) {
+      console.error('Error listing events:', error);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Failed to list events: ${(error as Error).message}`,
+          },
+        ],
+      };
+    }
+  },
+);
 export { mcpServer };
