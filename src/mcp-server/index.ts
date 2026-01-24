@@ -8,7 +8,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { DAVObject } from 'tsdav';
 import { z } from 'zod';
 
-// note to sourcery: date coming from LLM is in ISO 8601 format in UTC timezone,
+// note to review: date coming from LLM is in ISO 8601 format in UTC timezone,
 // it is saved to calendar as local time in Europe/Helsinki timezone on purpose.
 
 // tool schemas
