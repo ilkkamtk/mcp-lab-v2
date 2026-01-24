@@ -1,9 +1,8 @@
-import express, { Request, Response } from 'express';
+import { Router } from 'express';
+import { postPrompt } from '../controllers/mcpClientController';
 
-const router = express.Router();
+const router = Router();
 
-router.route('/').get((_req: Request, res: Response) => {
-  res.json({ message: 'MCP Client Endpoint in the future' });
-});
+router.route('/').post(postPrompt);
 
 export default router;
