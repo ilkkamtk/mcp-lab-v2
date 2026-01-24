@@ -79,6 +79,7 @@ const getEventByUrl = async (eventUrl: string) => {
 const listEvents = async () => {
   const { client, calendar } = await getPrimaryCalendar();
   const events = await client.fetchCalendarObjects({ calendar });
+  console.log(events[0]?.data);
   return events || [];
 };
 

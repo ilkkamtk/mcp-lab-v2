@@ -27,10 +27,22 @@ const createEventInputSchema = z.object({
   title: z.string().describe('Short title of the event'),
   description: z.string().optional().describe('Optional detailed description'),
   location: z.string().optional().describe('Optional location of the event'),
+  timezone: z
+    .string()
+    .optional()
+    .default('Europe/Helsinki')
+    .describe('Timezone for the event'),
 });
 
 // input types
 type CreateEventInput = z.infer<typeof createEventInputSchema>;
+
+function getTimezoneOffset(tz: string, date: Date): number {
+  const utc = date.getTime();
+  const localStr = date.toLocaleString('en', { timeZone: tz });
+  const local = new Date(localStr).getTime();
+  return utc - local;
+}
 
 const mcpServer = new McpServer({ name: 'calendar-server', version: '1.0.0' });
 
@@ -44,10 +56,23 @@ mcpServer.registerTool(
     inputSchema: createEventInputSchema,
   },
   async (input: CreateEventInput) => {
-    const { start, end, title, description, location } = input;
+    const { start, end, title, description, location, timezone } = input;
+    const utcStart = new Date(start);
+    const calendarOffset = getTimezoneOffset(timezone, utcStart);
+    const userOffset = getTimezoneOffset(timezone, utcStart);
+    const adjustedStartMs = utcStart.getTime() - (calendarOffset - userOffset);
+    const eventStart = new Date(adjustedStartMs);
+
     const eventEnd = end
-      ? new Date(end)
-      : new Date(new Date(start).getTime() + 60 * 60 * 1000); // Default to one hour after start if end is not provided
+      ? (() => {
+          const utcEnd = new Date(end);
+          const calendarOffsetEnd = getTimezoneOffset(timezone, utcEnd);
+          const userOffsetEnd = getTimezoneOffset(timezone, utcEnd);
+          const adjustedEndMs =
+            utcEnd.getTime() - (calendarOffsetEnd - userOffsetEnd);
+          return new Date(adjustedEndMs);
+        })()
+      : new Date(eventStart.getTime() + 60 * 60 * 1000); // Default to one hour after start if end is not provided
     try {
       // Call the calendar client to create the event
       const eventUrl = await createEvent({

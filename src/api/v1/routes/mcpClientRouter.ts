@@ -1,8 +1,8 @@
-import { Router } from 'express';
-import { postPrompt } from '../controllers/mcpClientController';
+import express from 'express';
+import { callTool } from '../controllers/mcpClientController';
 
-const router = Router();
+const router = express.Router();
 
-router.route('/').post(postPrompt);
+router.route('/').post(callTool);
 
 export default router;

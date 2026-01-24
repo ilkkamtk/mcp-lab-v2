@@ -1,249 +1,206 @@
-import fetchData from '@/utils/fetchData';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import fetchData from '@/utils/fetchData';
 
-type JsonObject = Record<string, unknown>;
+const MCP_SERVER_URL = process.env.MCP_SERVER_URL;
+const OPENAI_PROXY_URL = process.env.OPENAI_PROXY_URL;
+const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-4';
 
-type ToolCall = {
-  id: string;
+if (!MCP_SERVER_URL) {
+  throw new Error('MCP_SERVER_URL environment variable is required');
+}
+if (!OPENAI_PROXY_URL) {
+  throw new Error('OPENAI_PROXY_URL environment variable is required');
+}
+
+// Define minimal types
+interface Tool {
+  name: string;
+  description?: string;
+  inputSchema: Record<string, unknown>;
+}
+
+interface OpenAITool {
   type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+interface ChatMessage {
+  role: 'system' | 'user';
+  content: string;
+}
+
+interface ToolCall {
+  id: string;
   function: {
     name: string;
     arguments: string;
   };
-};
+}
 
-type ChatCompletionMessageParam = {
-  role: 'system' | 'user' | 'assistant' | 'tool';
-  content?: string | null;
+interface ToolMessage {
+  role: 'tool';
+  content: string;
+  tool_call_id: string;
+}
+
+interface AssistantMessage {
+  role: 'assistant';
+  content: string | null;
   tool_calls?: ToolCall[];
-  tool_call_id?: string;
-};
+}
 
-type ChatCompletion = {
-  choices: Array<{
-    message: ChatCompletionMessageParam;
-  }>;
-};
+type Message = ChatMessage | AssistantMessage | ToolMessage;
 
-type ToolCallResult = {
-  answer: string;
-  toolCalls: number;
-};
+interface ChatCompletionMessage {
+  content: string | null;
+  tool_calls?: ToolCall[];
+}
 
-export const runPromptWithMcpServer = async (
-  prompt: string,
-): Promise<ToolCallResult> => {
-  const MAX_ROUNDS = 10;
-  const mcpServerUrl = process.env.MCP_SERVER_URL;
-  if (!mcpServerUrl) {
-    throw new Error('MCP_SERVER_URL environment variable is not set');
-  }
-  const openAiProxyUrl = process.env.OPENAI_PROXY_URL;
-  if (!openAiProxyUrl) {
-    throw new Error('OPENAI_PROXY_URL environment variable is not set');
-  }
-  const transport = new StreamableHTTPClientTransport(new URL(mcpServerUrl));
-  const mcpClient = new Client(
-    { name: 'mcp-client', version: '1.0.0' },
-    { capabilities: {} },
-  );
-  await mcpClient.connect(transport);
+interface ChatCompletionChoice {
+  message: ChatCompletionMessage;
+}
 
-  // get current date info in LLM-friendly format
-  const dateInfo = new Date().toISOString();
+interface ChatCompletionResponse {
+  choices: ChatCompletionChoice[];
+}
 
-  // message structure for LLM interaction
-  const messages: ChatCompletionMessageParam[] = [
-    {
-      role: 'system',
-      content: `
-    You are a specialized assistant with access to specific MCP tools.
+interface ChatCompletionRequest {
+  model: string;
+  messages: Message[];
+  tools: OpenAITool[];
+  tool_choice: 'auto';
+}
 
-    ${dateInfo}
+export const callMcpClient = async (prompt: string) => {
+  const transport = new StreamableHTTPClientTransport(new URL(MCP_SERVER_URL));
 
-    CRITICAL DATE RULES - READ CAREFULLY:
-    1. You must NEVER compute or output absolute dates (like 2026-01-12 or ISO timestamps).
-    2. For calendar events, you MUST provide ONLY relative date information:
-    - weekOffset: number (0 = this week, 1 = next week, -1 = last week, 2 = two weeks from now, etc.)
-    - weekday: string (monday, tuesday, wednesday, thursday, friday, saturday, sunday)
-    - time: string in HH:mm format (24-hour)
-
-    3. Week definition (ISO-8601):
-    - Week starts on MONDAY (weekday 1)
-    - Week ends on SUNDAY (weekday 7)
-    - "This week" means the current Mon-Sun period
-    - "Next week" means the NEXT Mon-Sun period (weekOffset: 1)
-
-    4. Special case - "tomorrow":
-    - Calculate weekOffset and weekday based on what day tomorrow actually is
-    - If today is Thursday, tomorrow is Friday → weekOffset: 0, weekday: "friday"
-    - If today is Saturday, tomorrow is Sunday → weekOffset: 0, weekday: "sunday"
-    - If today is Sunday, tomorrow is Monday → weekOffset: 1, weekday: "monday"
-
-    5. Examples of correct interpretation:
-    - "next Monday" → weekOffset: 1, weekday: "monday"
-    - "next Friday" → weekOffset: 1, weekday: "friday"
-    - "this Friday" → weekOffset: 0, weekday: "friday"
-    - "two weeks from now on Tuesday" → weekOffset: 2, weekday: "tuesday"
-    - "last Wednesday" → weekOffset: -1, weekday: "wednesday"
-    - "tomorrow" when today is Thursday → weekOffset: 0, weekday: "friday"
-
-    6. The server will calculate the actual date. Your job is ONLY to extract the relative intent.
-
-    WORKFLOW FOR CREATING EVENTS WITH AVAILABILITY CHECK:
-    When the user asks to create an event "if the time is free" or similar:
-    1. FIRST call getEventsInTimeSlot with the relative date parameters
-    2. If no events are returned, the time slot is free - call createEvent
-    3. If events are returned, inform the user about the existing events
-
-    Do NOT try to interpret dates from listEvents output. Use getEventsInTimeSlot instead.
-
-    ABSOLUTE RULE:
-    - Every user request MUST be handled using one or more of the provided tools.
-    - If a request cannot be fulfilled by using the tools, you MUST refuse.
-
-    Tool usage rules:
-    1. First, decide whether any tool can be used for the request.
-    2. If no tool applies, refuse the request.
-    3. If a tool is used, base the answer strictly on its output.
-    4. Do not add knowledge not present in tool results.
-
-    Internal reasoning:
-    - Think step by step about tool applicability.
-    - Do NOT reveal your reasoning.
-
-    Refusal format:
-    - One short sentence.
-    - No explanations
-
-`.trim(),
-    },
-    { role: 'user', content: prompt },
-  ];
+  const client = new Client({ name: 'mcp-client', version: '1.0.0' });
 
   try {
-    const { tools } = await mcpClient.listTools();
-    const openaiTools = tools.map((tool) => ({
+    await client.connect(transport);
+
+    // List available tools
+    const toolsResponse = await client.listTools();
+    const tools: Tool[] = toolsResponse.tools || [];
+
+    // Prepare tools for OpenAI
+    const openaiTools: OpenAITool[] = tools.map((tool) => ({
       type: 'function' as const,
       function: {
         name: tool.name,
-        description: tool.description,
+        description: tool.description || '',
         parameters: tool.inputSchema,
       },
     }));
 
-    let toolCallsCount = 0;
+    // Initialize messages
+    const messages: Message[] = [
+      {
+        role: 'system',
+        content: `Current date and time: ${new Date().toISOString()}
 
-    for (let i = 0; i < MAX_ROUNDS; i++) {
-      const completion = await fetchData<ChatCompletion>(
-        `${openAiProxyUrl}/v1/chat/completions`,
+You are a calendar assistant that helps users manage their calendar events. You have access to tools for listing and creating events.
+
+When a user asks to list events, use the listEvents tool.
+When a user asks to create an event, use the createEvent tool with the provided details, including the timezone from the prompt.
+
+Interpret relative dates and times from user input:
+- 'next wednesday' means the next Wednesday from today.
+- 'tomorrow' means the day after today.
+- 'at 17' means 17:00 (5 PM).
+- 'in Helsinki' means location is Helsinki.
+
+Do not perform any date/time calculations yourself. Only extract the relative intent and let the tools handle the processing.
+
+For createEvent, if no end time is provided, default to 1 hour duration.
+
+Always use the tools for calendar actions. Do not pretend or assume success; base your final response only on the tool outputs.`,
+      },
+      { role: 'user', content: prompt },
+    ];
+
+    const calledTools: { name: string; arguments: string }[] = [];
+    const maxRounds = 5;
+
+    for (let round = 0; round < maxRounds; round++) {
+      const requestBody: ChatCompletionRequest = {
+        model: OPENAI_MODEL,
+        messages,
+        tools: openaiTools,
+        tool_choice: 'auto',
+      };
+
+      const openaiData = await fetchData<ChatCompletionResponse>(
+        `${OPENAI_PROXY_URL}/v1/chat/completions`,
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            Authorization: 'Bearer dummy', // Proxy might not need
           },
-          body: JSON.stringify({
-            model: process.env.OPENAI_MODEL || 'gpt-4o',
-            messages,
-            tools: openaiTools.length > 0 ? openaiTools : undefined,
-            tool_choice: 'auto',
-          }),
+          body: JSON.stringify(requestBody),
         },
       );
 
-      const message = completion.choices[0]?.message;
-      if (!message) throw new Error('No message returned from OpenAI');
+      const assistantMessage: AssistantMessage = {
+        role: 'assistant',
+        content: openaiData.choices[0].message.content,
+        tool_calls: openaiData.choices[0].message.tool_calls,
+      };
 
-      // Ensure message is properly formatted for history
-      messages.push({
-        role: message.role,
-        content: message.content,
-        tool_calls: message.tool_calls,
-      });
+      messages.push(assistantMessage);
 
-      if (!message.tool_calls || message.tool_calls.length === 0) {
-        const answer = message.content || '';
+      if (
+        assistantMessage.tool_calls &&
+        assistantMessage.tool_calls.length > 0
+      ) {
+        for (const tc of assistantMessage.tool_calls) {
+          let result: unknown;
+          try {
+            const args = JSON.parse(tc.function.arguments);
+            result = await client.callTool({
+              name: tc.function.name,
+              arguments: args,
+            });
+            calledTools.push({
+              name: tc.function.name,
+              arguments: tc.function.arguments,
+            });
+          } catch (error) {
+            console.error(error);
+            result = { error: 'Invalid arguments or tool call failed' };
+          }
 
+          const toolMessage: ToolMessage = {
+            role: 'tool',
+            content:
+              typeof result === 'string' ? result : JSON.stringify(result),
+            tool_call_id: tc.id,
+          };
+
+          messages.push(toolMessage);
+        }
+      } else {
+        // No more tool calls, final answer
         return {
-          answer,
-          toolCalls: toolCallsCount,
+          answer: assistantMessage.content || '',
+          toolCalls: calledTools,
         };
       }
-
-      toolCallsCount += message.tool_calls.length;
-
-      const toolResults = await Promise.all(
-        message.tool_calls.map(
-          async (call): Promise<ChatCompletionMessageParam | null> => {
-            if (call.type !== 'function') return null;
-
-            let args: JsonObject;
-            try {
-              const parsed = JSON.parse(
-                String(call.function.arguments),
-              ) as unknown;
-              args =
-                parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-                  ? (parsed as JsonObject)
-                  : {};
-            } catch (error) {
-              return {
-                role: 'tool',
-                tool_call_id: call.id,
-                content: `Error: Invalid JSON arguments for tool ${call.function.name}: ${error instanceof Error ? error.message : String(error)}`,
-              };
-            }
-
-            try {
-              const result = await mcpClient.callTool({
-                name: call.function.name,
-                arguments: args,
-              });
-
-              const content = Array.isArray(result.content)
-                ? result.content
-                : [];
-
-              const textParts = content
-                .filter(
-                  (item): item is { type: 'text'; text: string } =>
-                    item.type === 'text',
-                )
-                .map((item) => item.text);
-
-              if (result.structuredContent) {
-                textParts.push(JSON.stringify(result.structuredContent));
-              }
-
-              const finalContent =
-                textParts.join('\n') || JSON.stringify(result);
-
-              return {
-                role: 'tool',
-                tool_call_id: call.id,
-                content: finalContent,
-              };
-            } catch (error) {
-              return {
-                role: 'tool',
-                tool_call_id: call.id,
-                content: `Error executing tool ${call.function.name}: ${error instanceof Error ? error.message : String(error)}`,
-              };
-            }
-          },
-        ),
-      );
-
-      messages.push(
-        ...toolResults.filter(
-          (result): result is ChatCompletionMessageParam => result !== null,
-        ),
-      );
     }
-    throw new Error(
-      `Max tool rounds reached (${MAX_ROUNDS}). The model kept requesting tools.`,
-    );
+
+    // Max rounds reached, return last message
+    const lastMessage = messages[messages.length - 1];
+    const answer =
+      lastMessage.role === 'assistant' && 'content' in lastMessage
+        ? lastMessage.content || ''
+        : '';
+    return { answer, toolCalls: calledTools.length };
   } finally {
     await transport.close();
   }

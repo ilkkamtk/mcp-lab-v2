@@ -1,25 +1,35 @@
-import CustomError from '@/classes/CustomError';
-import { runPromptWithMcpServer } from '@/mcp-client';
 import { NextFunction, Request, Response } from 'express';
+import { z } from 'zod';
+import CustomError from '@/classes/CustomError';
+import { callMcpClient } from '@/mcp-client';
 
-const postPrompt = async (
-  req: Request<unknown, unknown, { prompt: string }>,
-  res: Response,
-  next: NextFunction,
-) => {
+const requestSchema = z.object({
+  prompt: z.string().min(1, 'Prompt cannot be empty'),
+  timezone: z.string().optional().default('Europe/Helsinki'),
+});
+
+const callTool = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { prompt } = req.body;
-    if (!prompt || typeof prompt !== 'string') {
-      return res.status(400).json({ error: 'Invalid prompt' });
-    }
-
-    // Initialize MCP client
-    const answer = await runPromptWithMcpServer(prompt);
-
-    return res.json(answer);
+    const { prompt, timezone } = requestSchema.parse(req.body);
+    const result = await callMcpClient(`${prompt}\nTimezone: ${timezone}`);
+    res.json(result);
   } catch (error) {
-    next(new CustomError((error as Error).message, 500));
+    if (error instanceof z.ZodError) {
+      next(
+        new CustomError(
+          'Invalid request body: ' +
+            error.issues.map((issue) => issue.message).join(', '),
+          400,
+        ),
+      );
+    } else {
+      const isProduction = process.env.NODE_ENV === 'production';
+      const errorMessage = isProduction
+        ? 'Internal server error'
+        : (error as Error).message;
+      next(new CustomError(errorMessage, 500));
+    }
   }
 };
 
-export { postPrompt };
+export { callTool };
